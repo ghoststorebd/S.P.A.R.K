@@ -1,0 +1,10 @@
+name = "ghost-tournament-wallet-api"
+main = "worker.js"
+compatibility_date = "2026-11-30"
+
+# Set secrets in Cloudflare Dashboard > Workers & Pages > Settings > Variables and Secrets:
+# FIREBASE_DATABASE_URL
+# FIREBASE_API_KEY
+# FIREBASE_CLIENT_EMAIL
+# FIREBASE_PRIVATE_KEY
+# ADMIN_UID
