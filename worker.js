@@ -1,5 +1,6 @@
 /**
- * Ghost Tournament BD - Cloudflare Worker wallet backend
+ * Ghost Tournament BD - Cloudflare Worker wallet & support backend
+ *
  * Required Worker secrets/vars:
  * FIREBASE_DATABASE_URL, FIREBASE_API_KEY, FIREBASE_CLIENT_EMAIL,
  * FIREBASE_PRIVATE_KEY, ADMIN_UID
@@ -26,7 +27,7 @@ function json(data, status = 200) {
 
 function cleanKey(value, label = "key") {
   const s = String(value || "");
-  if (!s || /[.#$\[\]/]/.test(s) || s.length > 180) throw new Error(`Invalid ${label}`);
+  if (!s || /[.#$\(\)/]/.test(s) || s.length > 180) throw new Error(`Invalid ${label}`);
   return s;
 }
 
@@ -37,11 +38,16 @@ function b64url(bytes) {
 }
 
 function pemToBytes(pem) {
-  const body = String(pem).replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g, "");
+  const normalizedPem = String(pem || "").replace(/\\n/g, "\n");
+  const body = normalizedPem.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g, "");
   const binary = atob(body);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes.buffer;
+}
+
+function nowDhaka() {
+  return new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" });
 }
 
 async function googleAccessToken(env) {
@@ -57,8 +63,11 @@ async function googleAccessToken(env) {
   })));
   const unsigned = `${header}.${payload}`;
   const key = await crypto.subtle.importKey(
-    "pkcs8", pemToBytes(env.FIREBASE_PRIVATE_KEY),
-    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]
+    "pkcs8",
+    pemToBytes(env.FIREBASE_PRIVATE_KEY),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"]
   );
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(unsigned));
   const assertion = `${unsigned}.${b64url(signature)}`;
@@ -81,11 +90,14 @@ async function verifyFirebaseUser(request, env) {
   const auth = request.headers.get("Authorization") || "";
   const match = auth.match(/^Bearer\s+(.+)$/i);
   if (!match) throw new Error("Please sign in first");
-  const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(env.FIREBASE_API_KEY)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ idToken: match[1] })
-  });
+  const response = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(env.FIREBASE_API_KEY)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ idToken: match[1] })
+    }
+  );
   const data = await response.json();
   const user = data.users && data.users[0];
   if (!response.ok || !user || !user.localId || user.disabled) throw new Error("Invalid or expired login session");
@@ -175,8 +187,12 @@ async function handleJoin(request, env, user) {
     if (!Number.isFinite(deposit) || deposit < fee) throw new Error("Insufficient Deposit Balance. Winning Balance cannot be used for entry fee.");
     profile.deposit = deposit - fee;
     participants[user.uid] = {
-      uid: user.uid, playerName, gameId, ign, whatsapp,
-      joinedAt: new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }),
+      uid: user.uid,
+      playerName,
+      gameId,
+      ign,
+      whatsapp,
+      joinedAt: nowDhaka(),
       joinedBy: user.uid
     };
     tournament.currentPlayers = current + 1;
@@ -187,13 +203,20 @@ async function handleJoin(request, env, user) {
     const txs = ensureObject(ensureObject(root, "transactions"), user.uid);
     const txId = newKey();
     txs[txId] = {
-      type: "Tournament Join", amount: fee, method: "Deposit Balance",
-      status: "Success", date: new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }), tournamentId: tid
+      type: "Tournament Join",
+      amount: fee,
+      method: "Deposit Balance",
+      status: "Success",
+      date: nowDhaka(),
+      tournamentId: tid
     };
     const notifs = ensureObject(ensureObject(root, "notifications"), user.uid);
     notifs[newKey()] = {
-      title: "Tournament Joined", body: `You joined ${tournament.name || "the tournament"}. Entry fee ৳${fee} deducted from Deposit Balance.`,
-      type: "tournament_joined", time: new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }), read: false
+      title: "Tournament Joined",
+      body: `You joined ${tournament.name || "the tournament"}. Entry fee ৳${fee} deducted from Deposit Balance.`,
+      type: "tournament_joined",
+      time: nowDhaka(),
+      read: false
     };
     return { success: true, depositBalance: profile.deposit, message: "Successfully joined" };
   });
@@ -215,9 +238,22 @@ async function handleAutoDeposit(request, env, user) {
     profile.deposit = Number(profile.deposit || 0) + amount;
     used[trxId] = { amount, usedBy: user.uid, time: Date.now() };
     const txs = ensureObject(ensureObject(root, "transactions"), user.uid);
-    txs[newKey()] = { type: "Deposit (Auto)", amount, method: String(body.method || "Payment"), status: "Success", txID: trxId, date: new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }) };
+    txs[newKey()] = {
+      type: "Deposit (Auto)",
+      amount,
+      method: String(body.method || "Payment"),
+      status: "Success",
+      txID: trxId,
+      date: nowDhaka()
+    };
     const notifs = ensureObject(ensureObject(root, "notifications"), user.uid);
-    notifs[newKey()] = { title: "Deposit Successful", body: `৳${amount} added to your Deposit Balance.`, type: "deposit_success", time: new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }), read: false };
+    notifs[newKey()] = {
+      title: "Deposit Successful",
+      body: `৳${amount} added to your Deposit Balance.`,
+      type: "deposit_success",
+      time: nowDhaka(),
+      read: false
+    };
     return { success: true, amount, depositBalance: profile.deposit };
   });
 }
@@ -238,19 +274,111 @@ async function handleWithdraw(request, env, user) {
     const requests = ensureObject(root, "withdraw_requests");
     const requestId = newKey();
     requests[requestId] = {
-      userId: user.uid, userName: profile.username || "Unknown", userEmail: user.email,
-      amount, method, mobileNumber, status: "pending",
-      timestamp: new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }), requestedAt: Date.now()
+      userId: user.uid,
+      userName: profile.username || "Unknown",
+      userEmail: user.email,
+      amount,
+      method,
+      mobileNumber,
+      status: "pending",
+      timestamp: nowDhaka(),
+      requestedAt: Date.now()
     };
     const txs = ensureObject(ensureObject(root, "transactions"), user.uid);
-    txs[newKey()] = { type: "Withdraw Request", amount, method, number: mobileNumber, status: "Pending", date: new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }), requestId };
+    txs[newKey()] = {
+      type: "Withdraw Request",
+      amount,
+      method,
+      number: mobileNumber,
+      status: "Pending",
+      date: nowDhaka(),
+      requestId
+    };
     return { success: true, requestId, winningBalance: profile.winning };
   });
+}
+
+async function handleSupportTicket(request, env, user) {
+  const body = await request.json();
+  const subject = String(body.subject || "").trim().slice(0, 120);
+  const category = String(body.category || "General").trim().slice(0, 50);
+  const message = String(body.message || "").trim().slice(0, 2000);
+  const contact = String(body.contact || "").trim().slice(0, 60);
+  const referenceId = body.referenceId ? String(body.referenceId).trim().slice(0, 100) : "";
+
+  if (!subject || !message) throw new Error("Subject and message are required");
+
+  return await transactRoot(env, root => {
+    const profile = (root.users && root.users[user.uid]) || {};
+    const tickets = ensureObject(root, "support_tickets");
+    const ticketId = newKey();
+    const createdAt = nowDhaka();
+
+    tickets[ticketId] = {
+      ticketId,
+      userId: user.uid,
+      userName: profile.username || "Unknown",
+      userEmail: user.email || "",
+      contact,
+      category,
+      subject,
+      referenceId,
+      status: "open",
+      createdAt,
+      updatedAt: createdAt,
+      messages: [
+        {
+          sender: "user",
+          senderId: user.uid,
+          text: message,
+          time: createdAt
+        }
+      ]
+    };
+
+    const userTickets = ensureObject(ensureObject(root, "user_support_tickets"), user.uid);
+    userTickets[ticketId] = {
+      ticketId,
+      subject,
+      category,
+      status: "open",
+      createdAt,
+      updatedAt: createdAt
+    };
+
+    const notifs = ensureObject(ensureObject(root, "notifications"), user.uid);
+    notifs[newKey()] = {
+      title: "Support Ticket Created",
+      body: `Your ticket "${subject}" (${ticketId}) has been submitted.`,
+      type: "support_ticket_created",
+      time: createdAt,
+      read: false
+    };
+
+    return {
+      success: true,
+      ticketId,
+      status: "open",
+      message: "Support ticket submitted successfully"
+    };
+  });
+}
+
+async function handleMySupportTickets(env, user) {
+  const token = await googleAccessToken(env);
+  const snapshot = await readRoot(env, token);
+  const root = snapshot.data || {};
+  const tickets = root.support_tickets || {};
+  const list = Object.values(tickets)
+    .filter(t => t && t.userId === user.uid)
+    .sort((a, b) => String(b.ticketId || "").localeCompare(String(a.ticketId || "")));
+  return { success: true, tickets: list };
 }
 
 async function handleAdmin(request, env, user, action) {
   if (user.uid !== env.ADMIN_UID) throw new Error("Admin account required");
   const body = await request.json();
+
   if (action === "award-prize") {
     const userId = cleanKey(body.userId, "winner UID");
     const matchId = cleanKey(body.matchId, "match ID");
@@ -266,23 +394,36 @@ async function handleAdmin(request, env, user, action) {
       profile.winning = Number(profile.winning || 0) + amount;
       if (root.match_results && root.match_results[matchId]) {
         root.match_results[matchId].status = "approved";
-        root.match_results[matchId].verifiedAt = new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" });
+        root.match_results[matchId].verifiedAt = nowDhaka();
       }
       payouts[matchId] = { userId, tournamentId, amount, approvedBy: user.uid, approvedAt: Date.now() };
       const txs = ensureObject(ensureObject(root, "transactions"), userId);
-      txs[newKey()] = { type: "Winning Prize", amount, status: "Success", date: new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }), tournamentId, matchId };
+      txs[newKey()] = {
+        type: "Winning Prize",
+        amount,
+        status: "Success",
+        date: nowDhaka(),
+        tournamentId,
+        matchId
+      };
       const notifs = ensureObject(ensureObject(root, "notifications"), userId);
-      notifs[newKey()] = { title: "Winning Prize Approved", body: `Your winning prize of ৳${amount} has been added to Winning Balance.`, type: "winning_prize", time: new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }), read: false };
+      notifs[newKey()] = {
+        title: "Winning Prize Approved",
+        body: `Your winning prize of ৳${amount} has been added to Winning Balance.`,
+        type: "winning_prize",
+        time: nowDhaka(),
+        read: false
+      };
       return { success: true, winningBalance: profile.winning };
     });
   }
+
   if (action === "remove-participant") {
     const uid = cleanKey(body.userId, "user UID");
     const tid = cleanKey(body.tournamentId, "tournament ID");
     return await transactRoot(env, root => {
       const t = root.tournaments && root.tournaments[tid];
       if (!t || !t.participants || !t.participants[uid]) throw new Error("Participant not found");
-      const p = t.participants[uid];
       delete t.participants[uid];
       t.currentPlayers = Math.max(0, Number(t.currentPlayers || 0) - 1);
       const fee = Number(t.entryFee || 0);
@@ -290,11 +431,18 @@ async function handleAdmin(request, env, user, action) {
       if (profile && fee > 0) {
         profile.deposit = Number(profile.deposit || 0) + fee;
         const txs = ensureObject(ensureObject(root, "transactions"), uid);
-        txs[newKey()] = { type: "Tournament Entry Refund", amount: fee, status: "Refunded", date: new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }), tournamentId: tid };
+        txs[newKey()] = {
+          type: "Tournament Entry Refund",
+          amount: fee,
+          status: "Refunded",
+          date: nowDhaka(),
+          tournamentId: tid
+        };
       }
       return { success: true, refunded: fee };
     });
   }
+
   if (action === "reject-withdraw") {
     const requestId = cleanKey(body.requestId, "withdraw request ID");
     return await transactRoot(env, root => {
@@ -304,12 +452,62 @@ async function handleAdmin(request, env, user, action) {
       if (!profile) throw new Error("User profile not found");
       profile.winning = Number(profile.winning || 0) + Number(req.amount || 0);
       req.status = "rejected";
-      req.processedAt = new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" });
+      req.processedAt = nowDhaka();
       const txs = ensureObject(ensureObject(root, "transactions"), req.userId);
-      txs[newKey()] = { type: "Withdraw Rejected (Refund)", amount: req.amount, status: "Refunded", date: new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }), requestId };
+      txs[newKey()] = {
+        type: "Withdraw Rejected (Refund)",
+        amount: req.amount,
+        status: "Refunded",
+        date: nowDhaka(),
+        requestId
+      };
       return { success: true, winningBalance: profile.winning };
     });
   }
+
+  if (action === "reply-support") {
+    const ticketId = cleanKey(body.ticketId, "ticket ID");
+    const reply = String(body.reply || "").trim().slice(0, 2000);
+    const status = String(body.status || "answered").trim().toLowerCase();
+    const allowedStatuses = ["open", "answered", "closed"];
+    if (!reply) throw new Error("Reply message is required");
+    if (!allowedStatuses.includes(status)) throw new Error("Invalid ticket status");
+
+    return await transactRoot(env, root => {
+      const tickets = root.support_tickets || {};
+      const ticket = tickets[ticketId];
+      if (!ticket) throw new Error("Support ticket not found");
+
+      const time = nowDhaka();
+      if (!Array.isArray(ticket.messages)) ticket.messages = [];
+      ticket.messages.push({
+        sender: "admin",
+        senderId: user.uid,
+        text: reply,
+        time
+      });
+      ticket.status = status;
+      ticket.updatedAt = time;
+
+      const userTickets = ensureObject(ensureObject(root, "user_support_tickets"), ticket.userId);
+      if (userTickets[ticketId]) {
+        userTickets[ticketId].status = status;
+        userTickets[ticketId].updatedAt = time;
+      }
+
+      const notifs = ensureObject(ensureObject(root, "notifications"), ticket.userId);
+      notifs[newKey()] = {
+        title: "Support Reply Received",
+        body: `Admin replied to your ticket "${ticket.subject}": ${reply.slice(0, 100)}`,
+        type: "support_reply",
+        time,
+        read: false
+      };
+
+      return { success: true, ticketId, status };
+    });
+  }
+
   throw new Error("Unknown admin action");
 }
 
@@ -317,24 +515,30 @@ export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
     const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/health") return json({ ok: true, service: "Ghost Tournament BD Wallet API" });
-if (url.pathname === "/") {
-  return json({
-    ok: true,
-    service: "Ghost Tournament BD",
-    status: "Worker is running"
-  });
-}
+    if (request.method === "GET" && url.pathname === "/health") {
+      return json({ ok: true, service: "Ghost Tournament BD Wallet API" });
+    }
+    if (url.pathname === "/") {
+      return json({
+        ok: true,
+        service: "Ghost Tournament BD",
+        status: "Worker is running"
+      });
+    }
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+
     try {
       const user = await verifyFirebaseUser(request, env);
       let result;
       if (url.pathname === "/join") result = await handleJoin(request, env, user);
       else if (url.pathname === "/deposit/auto-credit") result = await handleAutoDeposit(request, env, user);
       else if (url.pathname === "/withdraw/request") result = await handleWithdraw(request, env, user);
+      else if (url.pathname === "/support/ticket") result = await handleSupportTicket(request, env, user);
+      else if (url.pathname === "/support/my") result = await handleMySupportTickets(request, env, user);
       else if (url.pathname === "/admin/award-prize") result = await handleAdmin(request, env, user, "award-prize");
       else if (url.pathname === "/admin/remove-participant") result = await handleAdmin(request, env, user, "remove-participant");
       else if (url.pathname === "/admin/reject-withdraw") result = await handleAdmin(request, env, user, "reject-withdraw");
+      else if (url.pathname === "/admin/reply-support") result = await handleAdmin(request, env, user, "reply-support");
       else return json({ error: "Not found" }, 404);
       return json(result);
     } catch (error) {
